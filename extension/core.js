@@ -67,6 +67,22 @@ const DR_CORE = (() => {
     return out.join('\n');
   }
 
-  return {norm, sameText, htmlToText, buildRequest, assemble, MAX_CONTEXT, MAX_SELECTION};
+  // Where a live-check issue sits in its paragraph: the span to replace (start, end) and the
+  // narrower whole words to underline (markStart, markEnd), i.e. what actually changes.
+  function locateIssue(text, issue) {
+    const at = text.indexOf(issue.original);
+    if (at < 0) return null;
+    const o = issue.original, r = issue.replacement;
+    let pre = 0, suf = 0;
+    while (pre < o.length && pre < r.length && o[pre] === r[pre]) pre++;
+    while (suf < o.length - pre && suf < r.length - pre && o[o.length - 1 - suf] === r[r.length - 1 - suf]) suf++;
+    let s = pre, e = o.length - suf;
+    while (s > 0 && /\S/.test(o[s - 1])) s--;
+    while (e < o.length && /\S/.test(o[e])) e++;
+    if (e <= s) { s = 0; e = o.length; }  // A pure insertion: underline the whole snippet.
+    return {start: at, end: at + o.length, markStart: at + s, markEnd: at + e};
+  }
+
+  return {norm, sameText, htmlToText, buildRequest, assemble, locateIssue, MAX_CONTEXT, MAX_SELECTION};
 })();
 if (typeof module !== 'undefined') module.exports = DR_CORE;

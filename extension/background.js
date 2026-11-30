@@ -203,8 +203,23 @@ async function handlePanel(message) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  // Only this extension's side panel may ask for work; offscreen messages are handled there.
-  if (!message || message.kind !== 'panel' || sender.id !== chrome.runtime.id || !/\/panel\.html$/.test(sender.url || '')) return false;
+  if (!message || sender.id !== chrome.runtime.id) return false;
+  // Live checking (live.js) in a Google Doc asks the helper to check changed paragraphs.
+  const fromDoc = sender.tab && DOCS_URL.test(sender.url || '');
+  if (message.kind === 'live-check' && fromDoc) {
+    askHelper({type: 'check', paragraphs: message.paragraphs})
+      .then(sendResponse, e => sendResponse({ok: false, error: String(e && e.message || e)}));
+    return true;
+  }
+  // A suggestion the user ignored, with their optional note, is saved by the helper for review.
+  if (message.kind === 'live-feedback' && fromDoc) {
+    const {paragraph, original, replacement, kind, message: why, note} = message.feedback || {};
+    askHelper({type: 'feedback', paragraph, original, replacement, kind, message: why, note})
+      .then(sendResponse, e => sendResponse({ok: false, error: String(e && e.message || e)}));
+    return true;
+  }
+  // Otherwise only this extension's side panel may ask for work; offscreen messages are handled there.
+  if (message.kind !== 'panel' || !/\/panel\.html$/.test(sender.url || '')) return false;
   handlePanel(message).then(sendResponse, e => sendResponse({ok: false, error: String(e && e.message || e)}));
   return true;
 });

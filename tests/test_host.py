@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'helper'))
 import doc_rephrase_host as host  # noqa: E402
 
 host.LOG_PATH = os.path.join(tempfile.mkdtemp(), 'helper.log')  # Keep tests out of the real log.
+host.FEEDBACK_PATH = os.path.join(tempfile.mkdtemp(), 'feedback.jsonl')
 
 CONFIG = {'op_ref': 'op://Private/Anthropic API Key/credential', 'model': 'claude-opus-5-5'}
 REQUEST = {'type': 'rewrite', 'context': 'TAB: Draft\nBefore awkward words after.', 'selected_tab': 'Draft',
@@ -209,6 +210,81 @@ class HostTests(unittest.TestCase):
             sys.stdin, sys.stdout = original
         reply = host.read_message(io.BytesIO(stdout.getvalue()))
         self.assertEqual(reply, {'ok': False, 'error': 'Unknown request.'})
+
+
+    def test_check_returns_only_issues_that_point_at_real_text(self):
+        paragraphs = ['This sentence have a eror.', 'Fine text here.']
+        reply = json.dumps({'issues': [
+            {'paragraph': 0, 'original': 'have', 'replacement': 'has', 'message': 'Agreement.', 'kind': 'grammar'},
+            {'paragraph': 0, 'original': 'a eror', 'replacement': 'an error', 'message': 'Spelling.', 'kind': 'spelling'},
+            {'paragraph': 1, 'original': 'not there', 'replacement': 'x', 'message': '', 'kind': 'grammar'},
+            {'paragraph': 5, 'original': 'Fine', 'replacement': 'Good', 'message': '', 'kind': 'clarity'},
+            {'paragraph': 1, 'original': 'Fine', 'replacement': 'Fine', 'message': '', 'kind': 'style'}]})
+        seen = {}
+        def call(key, params):
+            seen.update(params, key=key)
+            return response(reply)
+        config = dict(CONFIG, check_model='claude-opus-5-5')
+        result = host.handle({'type': 'check', 'paragraphs': paragraphs}, config=config, read_key=lambda ref, **kw: 'k', call=call)
+        self.assertEqual([i['original'] for i in result['issues']], ['have', 'a eror'])
+        self.assertEqual(seen['output_config']['effort'], 'low')
+        self.assertEqual(seen['fallbacks'], 'default')
+        self.assertIn('<paragraph number="1">', seen['messages'][0]['content'])
+
+    def test_unanswered_1password_prompt_is_not_retried_and_live_checks_wait(self):
+        host.find_op = lambda: '/opt/homebrew/bin/op'
+        calls = []
+        def run(args, **kw):
+            calls.append(1)
+            return subprocess.CompletedProcess(args, 1, stdout='', stderr='[ERROR] error initializing client: authorization timeout')
+        read = lambda ref: host.read_api_key(ref, run=run, sleep=lambda s: None, launch=lambda: None, log=lambda t: None)
+        now = [0.0]
+        cache = host.KeyCache(read, clock=lambda: now[0])
+        with self.assertRaisesRegex(host.UserError, 'approve the 1Password prompt'):
+            cache.get(CONFIG['op_ref'])
+        self.assertEqual(len(calls), 1)  # No second prompt.
+        with self.assertRaisesRegex(host.UserError, 'Waiting for 1Password'):
+            cache.get(CONFIG['op_ref'], quiet=True)
+        self.assertEqual(len(calls), 1)  # Live checks don't prompt again soon after a failure...
+        with self.assertRaises(host.UserError):
+            cache.get(CONFIG['op_ref'])
+        self.assertEqual(len(calls), 2)  # ...but a rewrite the user asked for does.
+        now[0] = host.QUIET_RETRY_SECONDS + 1
+        with self.assertRaises(host.UserError):
+            cache.get(CONFIG['op_ref'], quiet=True)
+        self.assertEqual(len(calls), 3)
+
+    def test_check_model_is_configurable_and_haiku_skips_fallbacks(self):
+        params = host.build_check_params('claude-haiku-5-5', ['Some text to check.'])
+        self.assertEqual(params['model'], 'claude-haiku-5-5')
+        self.assertNotIn('fallbacks', params)
+        self.assertNotIn('betas', params)
+
+    def test_check_rejects_bad_input_and_ignores_refusals(self):
+        for bad in ([], ['x' * 5000], [''], ['a'] * 41, 'text'):
+            with self.assertRaises(host.UserError):
+                host.validate_check({'paragraphs': bad})
+        self.assertEqual(host.parse_check(response('{}', stop_reason='refusal'), ['a']), [])
+
+
+class FeedbackTests(unittest.TestCase):
+    def test_ignored_suggestion_is_saved_locally_without_the_key(self):
+        def no_key(*a, **k):
+            raise AssertionError('feedback must not need the API key')
+        config = {'model': 'claude-opus-5-5', 'check_model': 'claude-opus-5-5', 'op_ref': 'op://v/i/f'}
+        reply = host.handle({'type': 'feedback', 'paragraph': 'Their going.', 'original': 'Their', 'replacement': 'They\'re',
+                             'kind': 'grammar', 'message': 'Wrong word.', 'note': ' It was a name. '}, config=config, read_key=no_key)
+        self.assertEqual(reply, {'ok': True})
+        with open(host.FEEDBACK_PATH, encoding='utf-8') as f:
+            entry = json.loads(f.readlines()[-1])
+        self.assertEqual(entry['note'], 'It was a name.')
+        self.assertEqual(entry['replacement'], "They're")
+        self.assertEqual(entry['check_model'], 'claude-opus-5-5')
+
+    def test_bad_feedback_is_rejected(self):
+        config = {'model': 'm', 'check_model': 'm', 'op_ref': 'op://v/i/f'}
+        with self.assertRaises(host.UserError):
+            host.handle({'type': 'feedback', 'paragraph': 5}, config=config)
 
 
 if __name__ == '__main__':

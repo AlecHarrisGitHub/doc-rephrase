@@ -102,8 +102,11 @@ chrome.runtime.onMessage.addListener(message => {
 });
 chrome.tabs.onActivated.addListener(() => run(() => refresh({allowAutoRun: false})));
 
-chrome.storage.local.get(['tone', 'effort']).then(prefs => {
+$('live').onchange = () => chrome.storage.local.set({live: $('live').checked});
+
+chrome.storage.local.get(['tone', 'effort', 'live']).then(prefs => {
   if (prefs.tone) $('tone').value = prefs.tone;
   if (prefs.effort) $('effort').value = prefs.effort;
+  $('live').checked = prefs.live !== false;
   run(() => refresh());
 });

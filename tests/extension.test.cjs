@@ -154,6 +154,50 @@ test('the shortcut opens the panel, captures the selection, and marks it to run 
   assert.equal(b.session['tab:7'].autoRun, false); // consumed once
 });
 
+test('live checking in a Google Doc asks the helper to check paragraphs; other pages cannot', async () => {
+  const b = background({helperReply: {ok: true, issues: [{paragraph: 0, original: 'eror', replacement: 'error'}]}});
+  const doc = {id: 'ext', tab: {id: 7}, url: 'https://docs.google.com/document/d/abc/edit'};
+  const reply = await b.ask({kind: 'live-check', paragraphs: ['A spelling eror.']}, doc);
+  assert.equal(reply.ok, true);
+  assert.deepEqual(plain(b.sent.at(-1)).paragraphs, ['A spelling eror.']);
+  assert.equal(b.sent.at(-1).type, 'check');
+  const count = b.sent.length;
+  assert.equal(await b.ask({kind: 'live-check', paragraphs: ['x']}, {id: 'ext', tab: {id: 8}, url: 'https://evil.example/'}), undefined);
+  assert.equal(await b.ask({kind: 'live-check', paragraphs: ['x']}, {id: 'other', tab: {id: 7}, url: doc.url}), undefined);
+  assert.equal(b.sent.length, count);
+});
+test('an ignored suggestion from a Google Doc is sent to the helper as feedback; other pages cannot', async () => {
+  const b = background({helperReply: {ok: true}});
+  const doc = {id: 'ext', tab: {id: 7}, url: 'https://docs.google.com/document/d/abc/edit'};
+  const feedback = {paragraph: 'Their going.', original: 'Their', replacement: "They're", kind: 'grammar', message: 'Wrong word.', note: 'A name.'};
+  const reply = await b.ask({kind: 'live-feedback', feedback}, doc);
+  assert.equal(reply.ok, true);
+  assert.deepEqual({...plain(b.sent.at(-1)), id: undefined}, {type: 'feedback', ...feedback, id: undefined});
+  const count = b.sent.length;
+  assert.equal(await b.ask({kind: 'live-feedback', feedback}, {id: 'ext', tab: {id: 8}, url: 'https://evil.example/'}), undefined);
+  assert.equal(b.sent.length, count);
+});
+test('locateIssue finds the replaced span and underlines only the words that change', () => {
+  const text = 'This sentence have errors and their is more, however we continue.';
+  const a = core.locateIssue(text, {original: 'their is', replacement: 'there is'});
+  assert.equal(text.slice(a.start, a.end), 'their is');
+  assert.equal(text.slice(a.markStart, a.markEnd), 'their');
+  const b = core.locateIssue(text, {original: 'however we', replacement: 'however, we'});
+  assert.equal(text.slice(b.markStart, b.markEnd), 'however');
+  const c = core.locateIssue(text, {original: 'sentence have', replacement: 'sentence has'});
+  assert.equal(text.slice(c.markStart, c.markEnd), 'have');
+  assert.equal(core.locateIssue(text, {original: 'missing', replacement: 'gone'}), null);
+});
+test('the Docs page script asks for annotated canvas without overriding another extension', () => {
+  const source = fs.readFileSync(path.join(extension, 'docs-annotate.js'), 'utf8');
+  const fresh = {window: {}};
+  vm.runInNewContext(source, fresh);
+  assert.equal(fresh.window._docs_annotate_canvas_by_ext, 'gbclkedaaghajjojbbhoplapmffdpcbm');
+  const taken = {window: {_docs_annotate_canvas_by_ext: 'someone-else'}};
+  vm.runInNewContext(source, taken);
+  assert.equal(taken.window._docs_annotate_canvas_by_ext, 'someone-else');
+});
+
 // ---------- page functions (run against a fake Docs page) ----------
 // The page functions are self-contained; take each one's source text, as chrome.scripting does.
 function pageFunction(name) {
@@ -192,7 +236,9 @@ test('manifest asks only for what the extension uses and keeps its fixed ID key'
   assert.deepEqual(manifest.host_permissions, ['https://docs.google.com/*']);
   assert.equal(manifest.side_panel.default_path, 'panel.html');
   assert.equal(manifest.commands.rephrase.suggested_key.mac, 'Alt+Shift+R');
-  assert.equal(manifest.content_scripts, undefined);
+  assert.deepEqual(plain(manifest.content_scripts), [
+    {matches: ['https://docs.google.com/document/*'], js: ['docs-annotate.js'], run_at: 'document_start', world: 'MAIN'},
+    {matches: ['https://docs.google.com/document/*'], js: ['core.js', 'live.js'], run_at: 'document_idle'}]);
   assert.equal(manifest.externally_connectable, undefined);
 });
 test('a helper that disconnects mid-request is reconnected and retried once', async () => {

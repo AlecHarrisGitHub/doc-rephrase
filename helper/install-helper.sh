@@ -1,7 +1,7 @@
 #!/bin/bash
 # Installs the Doc Rephrase helper and registers it with Google Chrome (macOS).
 #
-#   helper/install-helper.sh --op-ref "op://<vault>/<item>/credential" [--model claude-opus-5-5]
+#   helper/install-helper.sh --op-ref "op://<vault>/<item>/credential" [--model claude-opus-5-5] [--check-model claude-haiku-5-5]
 #
 # The helper reads your Anthropic API key from 1Password each time you request a
 # rewrite. Only the op:// reference is written to disk, never the key itself.
@@ -14,11 +14,12 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 APP="$HOME/Library/Application Support/DocRephrase"
 CHROME_HOSTS="$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts"
 
-OP_REF=""; MODEL=""
+OP_REF=""; MODEL=""; CHECK_MODEL=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --op-ref) OP_REF="$2"; shift 2 ;;
     --model) MODEL="$2"; shift 2 ;;
+    --check-model) CHECK_MODEL="$2"; shift 2 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -61,15 +62,16 @@ codesign --force --sign - --identifier com.rdwrs.docrephrase.helper "$BUNDLE"
 HOST_EXE="$BUNDLE/Contents/MacOS/doc-rephrase-host"
 
 # Merge settings into config.json (keeps an existing reference unless a new one is given).
-"$APP/venv/bin/python" -I - "$APP/config.json" "$OP_REF" "$MODEL" <<'PY'
+"$APP/venv/bin/python" -I - "$APP/config.json" "$OP_REF" "$MODEL" "$CHECK_MODEL" <<'PY'
 import json, sys
-path, op_ref, model = sys.argv[1:4]
+path, op_ref, model, check_model = sys.argv[1:5]
 try:
     config = json.load(open(path))
 except (FileNotFoundError, ValueError):
     config = {}
 if op_ref: config['op_ref'] = op_ref
 if model: config['model'] = model
+if check_model: config['check_model'] = check_model
 config.setdefault('model', 'claude-opus-5-5')
 json.dump(config, open(path, 'w'), indent=2)
 print('Helper config:', json.dumps(config))

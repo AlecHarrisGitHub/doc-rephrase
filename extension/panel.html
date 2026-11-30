@@ -32,6 +32,9 @@
     .hint kbd {font:600 12px/1 system-ui,sans-serif; color:var(--ink); background:white; border:1px solid var(--line); border-bottom-width:2px; border-radius:5px; padding:3px 6px}
     #note {font-size:12px; color:var(--muted); margin:10px 0}
     #context {font-size:10px; color:var(--muted); margin-top:12px}
+    .toggle {display:flex; align-items:center; gap:8px; margin:0; font-weight:650; cursor:pointer}
+    .toggle input {width:16px; height:16px; accent-color:var(--green); margin:0}
+    .toggle-note {margin:4px 0 0 24px}
     .pill {display:inline-block; font-size:10px; color:var(--green); background:#e6efe7; padding:3px 7px; border-radius:20px}
   </style>
 </head>
@@ -68,6 +71,8 @@
     <div id="context"></div>
   </section>
   <div class="divider"></div>
+  <label class="toggle"><input type="checkbox" id="live"> Underline mistakes as I write</label>
+  <small class="toggle-note">In Google Docs, changed paragraphs are checked for spelling and grammar a moment after you stop typing. Click an underline to see the fix.</small>
   <details id="connection">
     <summary>Connection <span id="helperStatus" class="pill"></span></summary>
     <p id="helperInfo" class="muted"></p>
