@@ -188,6 +188,15 @@ test('locateIssue finds the replaced span and underlines only the words that cha
   assert.equal(text.slice(c.markStart, c.markEnd), 'have');
   assert.equal(core.locateIssue(text, {original: 'missing', replacement: 'gone'}), null);
 });
+test('joinRuns puts back the space Docs drops between a bold or linked run and the next', () => {
+  const space = 4;
+  const bold = {label: 'Heading.', x: 0, width: 60}, rest = {label: 'Body text', x: 64, width: 70};
+  assert.deepEqual(core.joinRuns([bold, rest], space), {text: 'Heading. Body text', starts: [0, 9]});
+  // Runs that touch (a style change inside a word) stay joined.
+  assert.equal(core.joinRuns([{label: 'Link', x: 0, width: 30}, {label: 'ed', x: 30.2, width: 12}], space).text, 'Linked');
+  // A space already in a label is not doubled.
+  assert.equal(core.joinRuns([{label: 'Heading. ', x: 0, width: 64}, {label: 'Body', x: 68, width: 30}], space).text, 'Heading. Body');
+});
 test('the Docs page script asks for annotated canvas without overriding another extension', () => {
   const source = fs.readFileSync(path.join(extension, 'docs-annotate.js'), 'utf8');
   const fresh = {window: {}};

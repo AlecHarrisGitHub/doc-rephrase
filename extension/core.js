@@ -83,6 +83,21 @@ const DR_CORE = (() => {
     return {start: at, end: at + o.length, markStart: at + s, markEnd: at + e};
   }
 
-  return {norm, sameText, htmlToText, buildRequest, assemble, locateIssue, MAX_CONTEXT, MAX_SELECTION};
+  // Docs splits a line into runs at formatting changes (bold, links) and leaves the space between two
+  // runs out of both labels. Joins one line's runs ({label, x, width}) into text, putting back a space
+  // wherever the gap between runs is at least about half a space wide. Returns each run's start index too.
+  function joinRuns(runs, spaceWidth) {
+    let text = '';
+    const starts = [];
+    runs.forEach((run, i) => {
+      const prev = runs[i - 1];
+      if (prev && !/\s$/.test(text) && !/^\s/.test(run.label) && run.x - (prev.x + prev.width) > spaceWidth * 0.45) text += ' ';
+      starts.push(text.length);
+      text += run.label;
+    });
+    return {text, starts};
+  }
+
+  return {norm, sameText, htmlToText, buildRequest, assemble, locateIssue, joinRuns, MAX_CONTEXT, MAX_SELECTION};
 })();
 if (typeof module !== 'undefined') module.exports = DR_CORE;

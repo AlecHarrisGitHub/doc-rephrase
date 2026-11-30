@@ -29,16 +29,23 @@
   function readParagraphs() {
     const out = [];
     for (const group of document.querySelectorAll('.kix-appview-editor svg g[role="paragraph"]')) {
-      const segs = [];
-      let text = '', lastLine = null;
+      // Group the runs by line; each line is one or more runs (Docs starts a new run at bold, links, etc.).
+      const lines = [];
       for (const rect of group.querySelectorAll('rect[aria-label]')) {
-        const label = rect.getAttribute('aria-label') || '';
         const line = rect.getAttribute('transform') || '';
+        const run = {rect, label: rect.getAttribute('aria-label') || '', x: +rect.getAttribute('x') || 0, width: +rect.getAttribute('width') || 0};
+        if (lines.length && lines[lines.length - 1].line === line) lines[lines.length - 1].runs.push(run);
+        else lines.push({line, runs: [run]});
+      }
+      const segs = [];
+      let text = '';
+      for (const {runs} of lines) {
         // A new line means Docs wrapped at a space, which the labels leave out.
-        if (segs.length && line !== lastLine) text += ' ';
-        segs.push({rect, label, start: text.length});
-        text += label;
-        lastLine = line;
+        if (segs.length) text += ' ';
+        measure.font = runs[0].rect.getAttribute('data-font-css') || '15px sans-serif';
+        const joined = DR_CORE.joinRuns(runs, measure.measureText(' ').width);
+        runs.forEach((run, i) => segs.push({rect: run.rect, label: run.label, start: text.length + joined.starts[i]}));
+        text += joined.text;
       }
       if (text.trim()) out.push({text, segs});
     }
