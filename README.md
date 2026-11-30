@@ -42,6 +42,8 @@ While you write in a Google Doc, Doc Rephrase underlines likely mistakes: red fo
 
 If a suggestion is wrong, click **Ignore with note** and say why. Every ignored suggestion, with your note if you wrote one, is added to `~/Library/Application Support/DocRephrase/feedback.jsonl` on your Mac. That file is meant for improving the checker: ask Claude Code to read it and fix the patterns it shows. It is never uploaded or committed.
 
+`tools/feedback_hook.py` is a Claude Code `UserPromptSubmit` hook. With it installed, Claude sees new notes every time you send it a message from this project folder, fixes the checker, and marks them reviewed.
+
 The helper reads the key from the 1Password app in the background; there are no popups to click. If 1Password ever asks you to approve access for the 1Password CLI, approve it once. The key is then kept in memory until you quit Chrome (at most 12 hours).
 
 ## How it works
