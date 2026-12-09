@@ -33,7 +33,7 @@
       const lines = [];
       for (const rect of group.querySelectorAll('rect[aria-label]')) {
         const line = rect.getAttribute('transform') || '';
-        const run = {rect, label: rect.getAttribute('aria-label') || '', x: +rect.getAttribute('x') || 0, width: +rect.getAttribute('width') || 0};
+        const run = {rect, label: rect.getAttribute('aria-label') || '', x: +rect.getAttribute('x') || 0, y: +rect.getAttribute('y') || 0, width: +rect.getAttribute('width') || 0};
         if (lines.length && lines[lines.length - 1].line === line) lines[lines.length - 1].runs.push(run);
         else lines.push({line, runs: [run]});
       }

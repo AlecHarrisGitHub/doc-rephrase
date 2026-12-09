@@ -196,6 +196,9 @@ test('joinRuns puts back the space Docs drops between a bold or linked run and t
   assert.equal(core.joinRuns([{label: 'Link', x: 0, width: 30}, {label: 'ed', x: 30.2, width: 12}], space).text, 'Linked');
   // A space already in a label is not doubled.
   assert.equal(core.joinRuns([{label: 'Heading. ', x: 0, width: 64}, {label: 'Body', x: 68, width: 30}], space).text, 'Heading. Body');
+  // Lines that share one transform still break: by y, or by the next run starting back at the left.
+  assert.equal(core.joinRuns([{label: 'train it to be', x: 0, y: 0, width: 400}, {label: 'better at it', x: 0, y: 0, width: 90}], space).text, 'train it to be better at it');
+  assert.equal(core.joinRuns([{label: 'to be', x: 0, y: 0, width: 40}, {label: 'better', x: 0, y: 19, width: 45}], space).text, 'to be better');
 });
 test('the Docs page script asks for annotated canvas without overriding another extension', () => {
   const source = fs.readFileSync(path.join(extension, 'docs-annotate.js'), 'utf8');

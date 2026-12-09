@@ -84,14 +84,18 @@ const DR_CORE = (() => {
   }
 
   // Docs splits a line into runs at formatting changes (bold, links) and leaves the space between two
-  // runs out of both labels. Joins one line's runs ({label, x, width}) into text, putting back a space
+  // runs out of both labels. Joins one line's runs ({label, x, y, width}) into text, putting back a space
   // wherever the gap between runs is at least about half a space wide. Returns each run's start index too.
   function joinRuns(runs, spaceWidth) {
     let text = '';
     const starts = [];
     runs.forEach((run, i) => {
       const prev = runs[i - 1];
-      if (prev && !/\s$/.test(text) && !/^\s/.test(run.label) && run.x - (prev.x + prev.width) > spaceWidth * 0.45) text += ' ';
+      // A space-sized gap is a dropped space; a run that starts back left of the previous one's end is a
+      // new line that Docs wrapped at a space.
+      const gap = prev ? run.x - (prev.x + prev.width) : 0;
+      const newLine = prev && (run.y !== prev.y || gap < -spaceWidth);
+      if (prev && !/\s$/.test(text) && !/^\s/.test(run.label) && (newLine || gap > spaceWidth * 0.45)) text += ' ';
       starts.push(text.length);
       text += run.label;
     });
