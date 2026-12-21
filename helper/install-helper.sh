@@ -1,14 +1,16 @@
 #!/bin/bash
 # Installs the Doc Rephrase helper and registers it with Google Chrome (macOS).
 #
-#   helper/install-helper.sh --op-ref "op://<vault>/<item>/credential" [--model claude-opus-5-5] [--check-model claude-haiku-5-5]
+#   helper/install-helper.sh --op-ref "op://<vault>/<item>/credential" | "keychain:<service>" [--model …] [--check-model …]
 #
-# The helper reads your Anthropic API key from 1Password each time you request a
-# rewrite. Only the op:// reference is written to disk, never the key itself.
+# Usually run by ../install.sh. The helper reads your Anthropic API key from 1Password or the
+# macOS Keychain. Only the reference is written to config.json, never the key itself.
 set -euo pipefail
 
 # Chrome derives the unpacked extension's ID from the public key in its manifest.
-EXTENSION_ID="$(/usr/bin/python3 -I -c 'import base64,hashlib,json,sys; k=json.load(open(sys.argv[1]))["key"]; h=hashlib.sha256(base64.b64decode(k)).hexdigest()[:32]; print("".join(chr(97+int(c,16)) for c in h))' "$(dirname "$0")/../extension/manifest.json")"
+# (Shell tools only: /usr/bin/python3 would ask to install Apple's developer tools on some Macs.)
+MANIFEST_KEY="$(sed -n 's/^ *"key": *"\([^"]*\)".*/\1/p' "$(dirname "$0")/../extension/manifest.json")"
+EXTENSION_ID="$(printf '%s' "$MANIFEST_KEY" | base64 -D | shasum -a 256 | cut -c1-32 | tr '0-9a-f' 'a-p')"
 HOST_NAME="com.rdwrs.doc_rephrase"
 SRC="$(cd "$(dirname "$0")" && pwd)"
 APP="$HOME/Library/Application Support/DocRephrase"
@@ -23,15 +25,13 @@ while [ $# -gt 0 ]; do
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
-if [ -n "$OP_REF" ] && [[ "$OP_REF" != op://* ]]; then
-  echo "--op-ref must be a 1Password secret reference starting with op://" >&2; exit 2
+if [ -n "$OP_REF" ] && [[ "$OP_REF" != op://* ]] && [[ "$OP_REF" != keychain:* ]]; then
+  echo "--op-ref must start with op:// (1Password) or keychain: (macOS Keychain)" >&2; exit 2
 fi
 
-UV="$(command -v uv || true)"; [ -z "$UV" ] && [ -x /opt/homebrew/bin/uv ] && UV=/opt/homebrew/bin/uv
-if [ -z "$UV" ]; then echo "uv is required: brew install uv" >&2; exit 1; fi
-if ! command -v op >/dev/null && [ ! -x /opt/homebrew/bin/op ] && [ ! -x /usr/local/bin/op ]; then
-  echo "Warning: 1Password CLI not found. Install it with: brew install --cask 1password-cli" >&2
-fi
+UV="$(command -v uv || true)"
+for candidate in /opt/homebrew/bin/uv /usr/local/bin/uv "$HOME/.local/bin/uv"; do [ -z "$UV" ] && [ -x "$candidate" ] && UV="$candidate"; done
+if [ -z "$UV" ]; then echo "uv is required: run ./install.sh, which installs it" >&2; exit 1; fi
 
 mkdir -p "$APP" "$CHROME_HOSTS"
 if [ ! -x "$APP/venv/bin/python" ]; then "$UV" venv --quiet --python 3.12 "$APP/venv"; fi
@@ -43,9 +43,12 @@ cp "$SRC/doc_rephrase_host.py" "$APP/doc_rephrase_host.py"
 BUNDLE="$APP/Doc Rephrase Helper.app"
 rm -rf "$BUNDLE" "$APP/doc-rephrase-host"
 mkdir -p "$BUNDLE/Contents/MacOS"
-APP_C_STRING=$(printf '%s' "$APP" | sed 's/\\/\\\\/g; s/"/\\"/g')
-xcrun clang -O2 -Wall -o "$BUNDLE/Contents/MacOS/doc-rephrase-host" -DAPP_DIR="\"$APP_C_STRING\"" "$SRC/launcher.c"
-xcrun clang -O2 -Wall -o "$BUNDLE/Contents/MacOS/run-as-own" "$SRC/run-as-own.c"
+if [ -d "$(xcode-select -p 2>/dev/null)" ] && xcrun --find clang >/dev/null 2>&1; then
+  xcrun clang -O2 -Wall -o "$BUNDLE/Contents/MacOS/doc-rephrase-host" "$SRC/launcher.c"
+  xcrun clang -O2 -Wall -o "$BUNDLE/Contents/MacOS/run-as-own" "$SRC/run-as-own.c"
+else  # No developer tools: use the prebuilt copies of the same two small programs.
+  cp "$SRC/bin/doc-rephrase-host" "$SRC/bin/run-as-own" "$BUNDLE/Contents/MacOS/"
+fi
 cat > "$BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -80,7 +83,7 @@ PY
 cat > "$CHROME_HOSTS/$HOST_NAME.json" <<EOF
 {
   "name": "$HOST_NAME",
-  "description": "Doc Rephrase helper: calls Claude with a key read from 1Password",
+  "description": "Doc Rephrase helper: calls Claude with your Anthropic API key",
   "path": "$HOST_EXE",
   "type": "stdio",
   "allowed_origins": ["chrome-extension://$EXTENSION_ID/"]

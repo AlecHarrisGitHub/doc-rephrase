@@ -40,7 +40,7 @@ function showShortcut(shortcut) {
 function showHelper(value, error) {
   helper = value && value.ok && value.configured ? value : null;
   $('helperStatus').textContent = helper ? 'Ready' : 'Setup needed';
-  $('helperInfo').textContent = helper ? 'Connected to the local helper · ' + helper.model + ' · key from 1Password'
+  $('helperInfo').textContent = helper ? 'Connected to the local helper · ' + helper.model + ' · key from ' + (helper.key_source || '1Password')
     : (value && value.ok && !value.op_installed) ? 'The 1Password CLI is missing. Run ./install.sh in the doc-rephrase folder.'
     : (value && value.ok) ? 'The helper has no 1Password reference yet. Run ./install.sh in the doc-rephrase folder.'
     : (value && value.error) || error || 'The helper is not reachable. Run ./install.sh in the doc-rephrase folder.';
@@ -49,7 +49,7 @@ function showHelper(value, error) {
 
 async function generate() {
   $('result').hidden = true;
-  status(helper && helper.key_ready ? 'Writing a suggestion…' : 'Writing a suggestion… Approve 1Password if it asks.');
+  status(helper && (helper.key_ready || helper.key_source === 'Keychain') ? 'Writing a suggestion…' : 'Writing a suggestion… Approve 1Password if it asks.');
   const value = await ask('rewrite', {tone: $('tone').value, effort: $('effort').value, guidance: $('guidance').value});
   if (helper) helper.key_ready = true;
   applied = false;

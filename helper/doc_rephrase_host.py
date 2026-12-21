@@ -3,7 +3,8 @@
 Chrome starts this process for each request from the Doc Rephrase extension and
 talks to it over stdin/stdout (4-byte little-endian length + UTF-8 JSON).
 
-The Anthropic API key is never written to disk. It is read from 1Password with
+The Anthropic API key is read from 1Password or from the macOS Keychain (for people without
+1Password); it is never written to a file. From 1Password it is read with
 `op read <reference>` on the first rewrite, then held in this process's memory
 while Chrome keeps the connection open (at most 12 hours), and discarded when the
 process exits. Only the 1Password *reference* (for example
@@ -16,7 +17,7 @@ import struct
 import subprocess
 import sys
 
-VERSION = '2.6.1'
+VERSION = '2.7.0'
 KEY_TTL_SECONDS = 12 * 3600
 QUIET_RETRY_SECONDS = 600  # After a failed 1Password read, live checks wait this long before asking again.
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -25,6 +26,8 @@ DEFAULT_MODEL = 'claude-opus-5-5'
 LOG_PATH = os.path.expanduser('~/Library/Logs/DocRephrase/helper.log')
 FEEDBACK_PATH = os.path.join(APP_DIR, 'feedback.jsonl')  # Rejected suggestions, kept on this Mac only.
 RUN_AS_OWN = os.path.join(APP_DIR, 'Doc Rephrase Helper.app', 'Contents', 'MacOS', 'run-as-own')
+KEYCHAIN_PREFIX = 'keychain:'  # A key reference like "keychain:Doc Rephrase" names a Keychain item's service.
+SECURITY = '/usr/bin/security'
 OP_CANDIDATES = ['/opt/homebrew/bin/op', '/usr/local/bin/op', '/usr/bin/op']
 
 MAX_CONTEXT = 200000
@@ -66,6 +69,10 @@ CHECK_SYSTEM = '\n'.join([
     'Each replacement must be fully correct on its own: if the words you change still contain another error once fixed,',
     'fix that too, so accepting the suggestion never leaves the text wrong in a new way. For example, "e.g." and "i.e."',
     'are followed by a comma ("E.g., look"), so a fix that touches them should include it.',
+    'The text is read from Google Docs, which shows suggested edits inline: a deleted phrase and its suggested',
+    'replacement can appear run together, often with no space between them (for example an old wording immediately',
+    'followed by a reworded copy of it). That is pending review, not an error in the writing: never flag it.',
+    'A paragraph may also be cut off where it continues on the next page, so never flag missing punctuation at its very end.',
     'For each issue give: the paragraph number; "original", an exact substring of that paragraph that appears only once',
     'in it (add neighbouring words if needed to make it unique) and is as short as possible; "replacement", the corrected',
     'text for that substring; "message", one short sentence explaining the fix; and "kind".',
@@ -212,7 +219,23 @@ def log_event(text):
         pass
 
 
+def key_source(ref):
+    return 'Keychain' if ref.startswith(KEYCHAIN_PREFIX) else '1Password'
+
+
+def read_keychain_key(ref, run=subprocess.run):
+    # The installer adds the item with /usr/bin/security as a trusted app, so this read never prompts.
+    service = ref[len(KEYCHAIN_PREFIX):]
+    result = run([SECURITY, 'find-generic-password', '-s', service, '-w'], capture_output=True, text=True, timeout=30)
+    key = (result.stdout or '').strip()
+    if result.returncode != 0 or not key:
+        raise UserError('Your API key is not in the Keychain. Run ./install.sh in the doc-rephrase folder to add it.')
+    return key
+
+
 def read_api_key(op_ref, run=subprocess.run, sleep=None, launch=None, log=None, attempts=5, run_as_own=RUN_AS_OWN):
+    if op_ref.startswith(KEYCHAIN_PREFIX):
+        return read_keychain_key(op_ref, run=run)
     import time
     sleep = sleep or time.sleep
     log = log or log_event
@@ -357,6 +380,8 @@ def parse_check(response, paragraphs):
             continue
         if not 0 <= index < len(paragraphs) or not original or original == replacement or original not in paragraphs[index]:
             continue
+        if paragraphs[index].rstrip().endswith(original.rstrip()) and replacement.rstrip().rstrip('.!?') == original.rstrip():
+            continue  # "Add a period" at the very end: the paragraph may continue on the next page.
         kind = issue.get('kind') if issue.get('kind') in CHECK_KINDS else 'grammar'
         kept.append({'paragraph': index, 'original': original, 'replacement': replacement,
                      'message': str(issue.get('message') or '')[:300], 'kind': kind})
@@ -371,7 +396,7 @@ def call_claude(api_key, params):
         with client.beta.messages.stream(**params) as stream:
             return stream.get_final_message()
     except anthropic.AuthenticationError:
-        raise KeyRejected('Anthropic rejected the API key from 1Password. Check the item the reference points to.')
+        raise KeyRejected('Anthropic rejected your API key. Run ./install.sh in the doc-rephrase folder to update it.')
     except anthropic.PermissionDeniedError:
         raise UserError('This API key does not have access to the model. Check its workspace permissions.')
     except anthropic.NotFoundError:
@@ -412,8 +437,10 @@ def handle(message, config=None, read_key=read_api_key, call=call_claude, key_re
     kind = message.get('type') if isinstance(message, dict) else None
     if kind == 'ping':
         # key_ready tells the sidebar whether the next rewrite will need 1Password approval.
-        return {'ok': True, 'version': VERSION, 'model': config['model'], 'key_ready': key_ready(config['op_ref']),
-                'configured': config['op_ref'].startswith('op://'), 'op_installed': bool(find_op())}
+        ref = config['op_ref']
+        keychain = ref.startswith(KEYCHAIN_PREFIX)
+        return {'ok': True, 'version': VERSION, 'model': config['model'], 'key_ready': key_ready(ref), 'key_source': key_source(ref),
+                'configured': ref.startswith('op://') or keychain, 'op_installed': keychain or bool(find_op())}
     if kind == 'feedback':
         save_feedback(dict(message, check_model=config['check_model']))
         return {'ok': True}

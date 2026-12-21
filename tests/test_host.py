@@ -231,6 +231,28 @@ class HostTests(unittest.TestCase):
         self.assertEqual(seen['fallbacks'], 'default')
         self.assertIn('<paragraph number="1">', seen['messages'][0]['content'])
 
+    def test_reads_the_key_from_the_keychain_for_people_without_1password(self):
+        calls = []
+        def run(args, **kw):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout='sk-ant-kc\n', stderr='')
+        self.assertEqual(host.read_api_key('keychain:Doc Rephrase Anthropic API key', run=run), 'sk-ant-kc')
+        self.assertEqual(calls[0], ['/usr/bin/security', 'find-generic-password', '-s', 'Doc Rephrase Anthropic API key', '-w'])
+        missing = lambda args, **kw: subprocess.CompletedProcess(args, 44, stdout='', stderr='not found')
+        with self.assertRaisesRegex(host.UserError, 'install.sh'):
+            host.read_api_key('keychain:X', run=missing)
+        ping = host.handle({'type': 'ping'}, config=dict(CONFIG, op_ref='keychain:X', check_model='m'))
+        self.assertTrue(ping['configured'])
+        self.assertEqual(ping['key_source'], 'Keychain')
+
+    def test_check_drops_added_end_punctuation_because_the_paragraph_may_continue_on_the_next_page(self):
+        paragraphs = ['Train a model and then evaluate it without any changes', 'One more sentence with a eror here']
+        reply = json.dumps({'issues': [
+            {'paragraph': 0, 'original': 'without any changes', 'replacement': 'without any changes.', 'message': 'Period.', 'kind': 'punctuation'},
+            {'paragraph': 1, 'original': 'a eror here', 'replacement': 'an error here', 'message': 'Spelling.', 'kind': 'spelling'}]})
+        self.assertEqual([i['original'] for i in host.parse_check(response(reply), paragraphs)], ['a eror here'])
+        self.assertIn('suggested edits', host.CHECK_SYSTEM)
+
     def test_unanswered_1password_prompt_is_not_retried_and_live_checks_wait(self):
         host.find_op = lambda: '/opt/homebrew/bin/op'
         calls = []
