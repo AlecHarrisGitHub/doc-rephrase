@@ -17,12 +17,15 @@ import struct
 import subprocess
 import sys
 
-VERSION = '2.7.0'
+VERSION = '2.8.0'
 KEY_TTL_SECONDS = 12 * 3600
 QUIET_RETRY_SECONDS = 600  # After a failed 1Password read, live checks wait this long before asking again.
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(APP_DIR, 'config.json')
 DEFAULT_MODEL = 'claude-opus-5-5'
+# With an OpenAI key the installer sets these instead: the flagship for rewrites, a fast model for live checks.
+OPENAI_MODEL, OPENAI_CHECK_MODEL = 'gpt-6.3-astra', 'gpt-6.1-terra'
+OPENAI_MIN_OUTPUT = 25000  # OpenAI recommends leaving at least this much room for reasoning plus the answer.
 LOG_PATH = os.path.expanduser('~/Library/Logs/DocRephrase/helper.log')
 FEEDBACK_PATH = os.path.join(APP_DIR, 'feedback.jsonl')  # Rejected suggestions, kept on this Mac only.
 RUN_AS_OWN = os.path.join(APP_DIR, 'Doc Rephrase Helper.app', 'Contents', 'MacOS', 'run-as-own')
@@ -323,14 +326,14 @@ def build_params(model, req):
 
 def parse_response(response, count):
     if response.stop_reason == 'refusal':
-        raise UserError('Claude declined this rewrite. Try a different passage or instruction.')
+        raise UserError('The model declined this rewrite. Try a different passage or instruction.')
     if response.stop_reason == 'max_tokens':
         raise UserError('The response was cut off. Try a shorter selection.')
     text = next((b.text for b in response.content if b.type == 'text'), None)
     try:
         data = json.loads(text)
     except (TypeError, ValueError):
-        raise UserError('Claude did not return a valid rewrite. Please retry.')
+        raise UserError('The model did not return a valid rewrite. Please retry.')
     paragraphs = data.get('paragraphs')
     if (not isinstance(paragraphs, list) or len(paragraphs) != count or
             any(not isinstance(p, str) or not p.strip() or '\n' in p or '\r' in p for p in paragraphs)):
@@ -371,7 +374,7 @@ def parse_check(response, paragraphs):
     try:
         issues = json.loads(text).get('issues')
     except (TypeError, ValueError, AttributeError):
-        raise UserError('Claude did not return a valid check. Will retry.')
+        raise UserError('The model did not return a valid check. Will retry.')
     kept = []
     for issue in issues if isinstance(issues, list) else []:
         try:
@@ -386,6 +389,70 @@ def parse_check(response, paragraphs):
         kept.append({'paragraph': index, 'original': original, 'replacement': replacement,
                      'message': str(issue.get('message') or '')[:300], 'kind': kind})
     return kept
+
+
+def is_openai(model):
+    return not model.startswith('claude')
+
+
+def openai_request(params):
+    """Translate the Claude request built above into an OpenAI Responses API request."""
+    content = params['messages'][0]['content']
+    blocks = [content] if isinstance(content, str) else [b['text'] for b in content]
+    output = params['output_config']
+    return dict(
+        model=params['model'],
+        instructions=params['system'],
+        # The document context comes first, so OpenAI's automatic prompt caching reuses it.
+        input=[{'role': 'user', 'content': [{'type': 'input_text', 'text': text} for text in blocks]}],
+        max_output_tokens=max(params['max_tokens'], OPENAI_MIN_OUTPUT),
+        reasoning={'effort': output['effort']},
+        text={'format': {'type': 'json_schema', 'name': 'doc_rephrase', 'schema': output['format']['schema'], 'strict': True}},
+    )
+
+
+def from_openai(response):
+    """Present an OpenAI response the way parse_response / parse_check read a Claude one."""
+    import types
+    parts = [part for item in (response.output or []) for part in (getattr(item, 'content', None) or [])]
+    details = getattr(response, 'incomplete_details', None)
+    if any(getattr(part, 'type', '') == 'refusal' for part in parts):
+        stop = 'refusal'
+    elif response.status == 'incomplete' and getattr(details, 'reason', '') == 'max_output_tokens':
+        stop = 'max_tokens'
+    elif response.status == 'incomplete':
+        stop = 'refusal'  # Stopped by OpenAI's content filter.
+    else:
+        stop = 'end_turn'
+    return types.SimpleNamespace(stop_reason=stop, model=response.model,
+                                 content=[types.SimpleNamespace(type='text', text=response.output_text)])
+
+
+def call_model(api_key, params):
+    return (call_openai if is_openai(params['model']) else call_claude)(api_key, params)
+
+
+def call_openai(api_key, params):
+    import openai  # Imported lazily, like anthropic.
+    client = openai.OpenAI(api_key=api_key, max_retries=4, timeout=600.0)
+    try:
+        return from_openai(client.responses.create(**openai_request(params)))
+    except openai.AuthenticationError:
+        raise KeyRejected('OpenAI rejected your API key. Run ./install.sh --new-key in the doc-rephrase folder to update it.')
+    except openai.PermissionDeniedError:
+        raise UserError('This API key does not have access to the model. Check its project permissions.')
+    except openai.NotFoundError:
+        raise UserError('Model not found. Check "model" in the helper config.')
+    except openai.RateLimitError:
+        raise UserError('OpenAI reported a rate limit or exhausted quota. Wait a moment and try again.')
+    except openai.BadRequestError as e:
+        raise UserError('OpenAI rejected the request: ' + str(e.message)[:300])
+    except openai.APIStatusError as e:
+        if e.status_code >= 500:
+            raise UserError('OpenAI is temporarily unavailable. Try again in a moment.')
+        raise UserError('OpenAI returned HTTP %d.' % e.status_code)
+    except openai.APIConnectionError:
+        raise UserError('Could not reach OpenAI. Check your connection and try again.')
 
 
 def call_claude(api_key, params):
@@ -432,7 +499,7 @@ def save_feedback(message, path=None):
         f.write(json.dumps(entry, ensure_ascii=False) + '\n')
 
 
-def handle(message, config=None, read_key=read_api_key, call=call_claude, key_ready=lambda ref: False):
+def handle(message, config=None, read_key=read_api_key, call=call_model, key_ready=lambda ref: False):
     config = config or load_config()
     kind = message.get('type') if isinstance(message, dict) else None
     if kind == 'ping':

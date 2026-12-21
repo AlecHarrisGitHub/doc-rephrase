@@ -5,4 +5,4 @@ rm -f "$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.
 rm -rf "$HOME/Library/Application Support/DocRephrase"
 echo "Removed the Doc Rephrase helper."
 echo "To finish: remove the Doc Rephrase extension in chrome://extensions."
-echo "Your key stays in the Keychain or 1Password. To delete a Keychain copy: security delete-generic-password -s \"Doc Rephrase Anthropic API key\""
+echo "Your key stays in the Keychain or 1Password. To delete a Keychain copy: security delete-generic-password -s \"Doc Rephrase API key\""

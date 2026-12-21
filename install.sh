@@ -1,7 +1,7 @@
 #!/bin/bash
 # Doc Rephrase installer for macOS + Google Chrome.
 #
-#   ./install.sh                                   # asks for your Anthropic API key and keeps it in the macOS Keychain
+#   ./install.sh                                   # asks for your Anthropic or OpenAI API key and keeps it in the macOS Keychain
 #   ./install.sh --op-ref "op://Vault/Item/credential"   # reads the key from 1Password instead
 #   ./install.sh --new-key                         # replace the key saved in the Keychain
 #   Optional: --model claude-opus-5-5
@@ -10,7 +10,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 APP="$HOME/Library/Application Support/DocRephrase"
-KEYCHAIN_SERVICE="Doc Rephrase Anthropic API key"
+KEYCHAIN_SERVICE="Doc Rephrase API key"
 OP_REF=""; MODEL=""; NEW_KEY=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -43,11 +43,16 @@ if [[ "$OP_REF" == op://* ]] && ! need op; then
 fi
 echo "Tools are ready."
 
-bold "2/4  Your Anthropic API key"
-key_works() {  # Checks a key with Anthropic without putting it on a command line.
-  local code
-  code="$(printf 'header = "x-api-key: %s"\nheader = "anthropic-version: 2023-06-01"\n' "$1" |
-    curl -s -o /dev/null -w '%{http_code}' -K - https://api.anthropic.com/v1/models || true)"
+bold "2/4  Your API key (Anthropic or OpenAI)"
+provider_of() { case "$1" in sk-ant-*) echo anthropic ;; sk-*) echo openai ;; *) echo unknown ;; esac; }
+key_works() {  # Checks a key with its provider without putting it on a command line.
+  local code headers url
+  if [ "$(provider_of "$1")" = anthropic ]; then
+    headers="$(printf 'header = "x-api-key: %s"\nheader = "anthropic-version: 2023-06-01"\n' "$1")"; url=https://api.anthropic.com/v1/models
+  else
+    headers="$(printf 'header = "Authorization: Bearer %s"\n' "$1")"; url=https://api.openai.com/v1/models
+  fi
+  code="$(printf '%s\n' "$headers" | curl -s -o /dev/null -w '%{http_code}' -K - "$url" || true)"
   [ "$code" = 200 ]
 }
 if [[ "$OP_REF" == keychain:* ]]; then
@@ -57,11 +62,11 @@ if [[ "$OP_REF" == keychain:* ]]; then
   else
     KEY=""
     for attempt in 1 2 3; do
-      KEY="$(osascript -e 'text returned of (display dialog "Paste your Anthropic API key (it starts with sk-ant-). It is saved in your Mac'"'"'s Keychain and only sent to Anthropic." default answer "" with hidden answer with title "Doc Rephrase" buttons {"Cancel", "Save"} default button "Save")' 2>/dev/null || true)"
+      KEY="$(osascript -e 'text returned of (display dialog "Paste your Anthropic or OpenAI API key (it starts with sk-). It is saved in your Mac'"'"'s Keychain and only sent to that provider." default answer "" with hidden answer with title "Doc Rephrase" buttons {"Cancel", "Save"} default button "Save")' 2>/dev/null || true)"
       KEY="$(printf '%s' "$KEY" | tr -d '[:space:]')"
       [ -z "$KEY" ] && { echo "No key entered." >&2; exit 1; }
-      if [[ "$KEY" =~ ^sk-ant-[A-Za-z0-9_-]+$ ]] && key_works "$KEY"; then break; fi
-      echo "Anthropic didn't accept that key. Try again." >&2; KEY=""
+      if [[ "$KEY" =~ ^sk-[A-Za-z0-9_-]+$ ]] && key_works "$KEY"; then break; fi
+      echo "Neither Anthropic nor OpenAI accepted that key. Try again." >&2; KEY=""
     done
     [ -n "$KEY" ] || exit 1
     # security -i reads the command from stdin, so the key never appears in a process list.
@@ -71,6 +76,7 @@ if [[ "$OP_REF" == keychain:* ]]; then
     unset KEY
     echo "Saved your key in the macOS Keychain as \"$SERVICE\"."
   fi
+  PREFIX="$(security find-generic-password -s "$SERVICE" -w 2>/dev/null | cut -c1-7)"
 else
   [[ "$OP_REF" == op://* ]] || { echo "--op-ref must start with op://" >&2; exit 2; }
   OP="$(command -v op || echo /opt/homebrew/bin/op)"
@@ -82,11 +88,23 @@ else
     exit 1
   fi
   rm -f "$ERR"
+  PREFIX="$("$OP" read --no-newline "$OP_REF" 2>/dev/null | cut -c1-7)"
   echo "OK: the key stays in 1Password; only the reference is saved."
 fi
 
+# Pick models that match the key, unless --model was given or the current ones already match.
+PROVIDER="$(provider_of "$PREFIX")"; unset PREFIX
+CURRENT="$( [ -f "$APP/config.json" ] && sed -n 's/^ *"model": *"\([^"]*\)".*/\1/p' "$APP/config.json" || true)"
+CHECK_MODEL=""
+if [ -z "$MODEL" ]; then
+  if [ "$PROVIDER" = openai ] && [[ "$CURRENT" != gpt-* ]]; then MODEL=gpt-6.3-astra; CHECK_MODEL=gpt-6.1-terra
+  elif [ "$PROVIDER" = anthropic ] && [[ "$CURRENT" != claude-* ]]; then MODEL=claude-opus-5-5; CHECK_MODEL=claude-opus-5-5
+  fi
+fi
+case "$PROVIDER" in anthropic) echo "Key type: Anthropic (Claude)." ;; openai) echo "Key type: OpenAI." ;; esac
+
 bold "3/4  Helper"
-ARGS=(--op-ref "$OP_REF"); [ -n "$MODEL" ] && ARGS+=(--model "$MODEL")
+ARGS=(--op-ref "$OP_REF"); [ -n "$MODEL" ] && ARGS+=(--model "$MODEL"); [ -n "$CHECK_MODEL" ] && ARGS+=(--check-model "$CHECK_MODEL")
 "$ROOT/helper/install-helper.sh" "${ARGS[@]}"
 
 bold "4/4  Chrome extension"

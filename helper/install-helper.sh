@@ -35,7 +35,7 @@ if [ -z "$UV" ]; then echo "uv is required: run ./install.sh, which installs it"
 
 mkdir -p "$APP" "$CHROME_HOSTS"
 if [ ! -x "$APP/venv/bin/python" ]; then "$UV" venv --quiet --python 3.12 "$APP/venv"; fi
-"$UV" pip install --quiet --python "$APP/venv/bin/python" "anthropic==1.15.0"
+"$UV" pip install --quiet --python "$APP/venv/bin/python" "anthropic==1.15.0" "openai==3.74.1"
 cp "$SRC/doc_rephrase_host.py" "$APP/doc_rephrase_host.py"
 
 # A small app bundle is the process Chrome launches, so macOS names "Doc Rephrase Helper" when it asks

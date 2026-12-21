@@ -231,6 +231,38 @@ class HostTests(unittest.TestCase):
         self.assertEqual(seen['fallbacks'], 'default')
         self.assertIn('<paragraph number="1">', seen['messages'][0]['content'])
 
+    def test_openai_requests_mirror_the_claude_request(self):
+        req = host.validate_request(dict(REQUEST, effort='high'))
+        params = host.build_params('gpt-6.3-astra', req)
+        out = host.openai_request(params)
+        self.assertEqual(out['model'], 'gpt-6.3-astra')
+        self.assertEqual(out['instructions'], params['system'])
+        self.assertEqual(out['reasoning'], {'effort': 'high'})
+        self.assertEqual(out['max_output_tokens'], 32000)
+        fmt = out['text']['format']
+        self.assertEqual((fmt['type'], fmt['strict'], fmt['schema']), ('json_schema', True, host.SCHEMA))
+        texts = [part['text'] for part in out['input'][0]['content']]
+        self.assertTrue(texts[0].startswith('<document_context>'))
+        self.assertNotIn('cache_control', json.dumps(out))
+        check = host.openai_request(host.build_check_params('gpt-6.1-terra', ['Some text here.']))
+        self.assertEqual(check['max_output_tokens'], host.OPENAI_MIN_OUTPUT)
+        self.assertEqual(check['text']['format']['schema'], host.CHECK_SCHEMA)
+        self.assertTrue(host.is_openai('gpt-6.1-terra'))
+        self.assertFalse(host.is_openai('claude-opus-5-5'))
+
+    def test_openai_responses_are_read_like_claude_responses(self):
+        ns = types.SimpleNamespace
+        def resp(status='completed', reason=None, part='output_text'):
+            return ns(status=status, model='gpt-6.3-astra', output_text='{"paragraphs": ["Better."], "note": "n"}',
+                      incomplete_details=ns(reason=reason) if reason else None,
+                      output=[ns(type='reasoning'), ns(type='message', content=[ns(type=part)])])
+        ok = host.from_openai(resp())
+        self.assertEqual(host.parse_response(ok, 1), {'paragraphs': ['Better.'], 'note': 'n'})
+        self.assertEqual(host.from_openai(resp('incomplete', 'max_output_tokens')).stop_reason, 'max_tokens')
+        self.assertEqual(host.from_openai(resp(part='refusal')).stop_reason, 'refusal')
+        with self.assertRaisesRegex(host.UserError, 'declined'):
+            host.parse_response(host.from_openai(resp('incomplete', 'content_filter')), 1)
+
     def test_reads_the_key_from_the_keychain_for_people_without_1password(self):
         calls = []
         def run(args, **kw):

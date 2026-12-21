@@ -1,13 +1,13 @@
 # Doc Rephrase
 
-Highlight text in any Google Doc, press **Option + Shift + R**, and Claude suggests a better way to say it, using the rest of your document as context. As you write, Doc Rephrase also underlines likely spelling and grammar mistakes; click one to see the fix and accept it. You review and edit the suggestion in Chrome's side panel, then replace the original or copy it. Nothing changes in your doc until you click **Replace original passage**, and **Cmd + Z** undoes it.
+Highlight text in any Google Doc, press **Option + Shift + R**, and Claude (or an OpenAI model, if you use an OpenAI key) suggests a better way to say it, using the rest of your document as context. As you write, Doc Rephrase also underlines likely spelling and grammar mistakes; click one to see the fix and accept it. You review and edit the suggestion in Chrome's side panel, then replace the original or copy it. Nothing changes in your doc until you click **Replace original passage**, and **Cmd + Z** undoes it.
 
-Your Anthropic API key stays in the **macOS Keychain** (or in **1Password**, if you prefer). It is never pasted into Google, saved in the extension, or written to a file. Nothing is added to your documents, so collaborators see no difference.
+Your Anthropic or OpenAI API key stays in the **macOS Keychain** (or in **1Password**, if you prefer). It is never pasted into Google, saved in the extension, or written to a file. Nothing is added to your documents, so collaborators see no difference.
 
 ## Requirements
 
 - macOS with Google Chrome
-- An Anthropic API key (Claude Console at [platform.claude.com](https://platform.claude.com) → **Manage → API keys**)
+- An API key from Anthropic ([platform.claude.com](https://platform.claude.com) → **Manage → API keys**) or OpenAI ([platform.openai.com/api-keys](https://platform.openai.com/api-keys))
 
 ## Install (about 2 minutes, once per Mac)
 
@@ -15,7 +15,7 @@ Your Anthropic API key stays in the **macOS Keychain** (or in **1Password**, if 
    ```bash
    mkdir -p ~/doc-rephrase && curl -fsSL https://github.com/AlecHarrisGitHub/doc-rephrase/archive/refs/heads/main.tar.gz | tar xz --strip-components=1 -C ~/doc-rephrase && ~/doc-rephrase/install.sh
    ```
-   A dialog asks for your API key; paste it and click **Save**. The installer checks the key with Anthropic, saves it in your Keychain, and installs everything else it needs (no Homebrew or developer tools required).
+   A dialog asks for your API key; paste it and click **Save**. The installer checks the key with Anthropic or OpenAI (it tells them apart by the key), saves it in your Keychain, and installs everything else it needs (no Homebrew or developer tools required).
 2. **Load the Chrome extension.** The installer opens `chrome://extensions` and the folder in Finder: turn on **Developer mode** (top right), click **Load unpacked**, and choose `~/doc-rephrase/extension`.
 
 Keep the `~/doc-rephrase` folder: Chrome loads the extension from it.
@@ -44,14 +44,14 @@ The helper reads the key from the Keychain (or the 1Password app) in the backgro
 ## How it works
 
 ```
-Google Doc ◀── Chrome extension ──▶ local helper ──▶ Claude API
+Google Doc ◀── Chrome extension ──▶ local helper ──▶ Claude or OpenAI API
 (reads the selection,  (side panel,   (reads the key with
  writes the rewrite)    relays)        `op read`; holds it in memory)
 ```
 
 - **`extension/live.js`**: live checking. Docs draws text on a canvas, so the extension asks Docs for its "annotated canvas" (an invisible copy of each line's text and position, the same thing Chrome's reading mode uses) and draws underlines over the page.
 - **`extension/`**: reads the highlighted text the same way Docs' Copy does, then puts your previous clipboard text back. It reads the document's current text for context and, when you click Replace, hands the new text to Docs as a paste. It only runs on `docs.google.com`, and only when you press the shortcut or use the panel.
-- **`helper/`**: a small macOS app plus a Python program that Chrome starts (native messaging). It reads the key from the Keychain or 1Password, calls Claude (default `claude-opus-5-5`, with prompt caching for the document context), and validates the response.
+- **`helper/`**: a small macOS app plus a Python program that Chrome starts (native messaging). It reads the key from the Keychain or 1Password, calls Claude (default `claude-opus-5-5`) or, with an OpenAI key, OpenAI (`gpt-6.3-astra` for rewrites, `gpt-6.1-terra` for live checks), with prompt caching for the document context,, and validates the response.
 
 ## Privacy
 
@@ -78,7 +78,7 @@ The extension asks Chrome for clipboard access only so it can put your clipboard
 
 ## Settings
 
-Change the model with `helper/install-helper.sh --model claude-sonnet-5-5`, then restart Chrome. Live checking uses the same model at low effort unless you pick another one with `--check-model` (for example `--check-model claude-haiku-5-5`, which is faster and much cheaper). The helper's config is at `~/Library/Application Support/DocRephrase/config.json`. It holds only the `op://` reference and the model name.
+Change the model with `helper/install-helper.sh --model claude-sonnet-5-5`, then restart Chrome. Live checking uses the same model at low effort unless you pick another one with `--check-model` (for example `--check-model claude-haiku-5-5`, which is faster and much cheaper). The helper's config is at `~/Library/Application Support/DocRephrase/config.json`. It holds only the key's location (Keychain item or `op://` reference) and the model names. Models starting with `claude` go to Anthropic; any other model name goes to OpenAI.
 
 ## Limits
 
