@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Doc Rephrase",
-  "version": "3.5.0",
-  "description": "Highlight text in any Google Doc for a Claude rewrite, and get spelling and grammar underlines as you write.",
+  "version": "3.6.0",
+  "description": "Highlight text in any Google Doc for a rewrite, and get spelling and grammar underlines as you write in Docs and text boxes on the web.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4JpyqJ4WUILX8MqumNQ9JBO2S/rv9qG4rRB2qoOgw4uIN36vInGpY1DP4d+AesJKWttjd6SImk1Y03InH35a8fyC0a2ErvsoQz+54A6etAF9oglkyMksXhVU8jhlosaYxAfF1JsKSvm4/pyav7J8SGUQa9GiV1c3JYgkkky3C3v8mrvwThqcmaaLV6l3IgnasGQKqljvjJtzXoasGyF5EViurt/0e+NsQZ/wx1sp19GgobkSJeh6cDtik5ZHtdui6iTYhRcW7Ou3iC1qsDhIo3ZoiV6k48xiv49zVg923e/SkiwAlGCz26qVXeNoffkf9RghqOTrwKea03D3/N032QIDAQAB",
   "permissions": [
     "activeTab",
@@ -52,9 +52,26 @@
       ],
       "js": [
         "core.js",
-        "live.js"
+        "live.js",
+        "live-docs.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "exclude_matches": [
+        "https://docs.google.com/document/*"
+      ],
+      "js": [
+        "core.js",
+        "live.js",
+        "live-web.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
     }
   ]
 }

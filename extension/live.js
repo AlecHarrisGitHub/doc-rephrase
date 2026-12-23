@@ -1,10 +1,11 @@
 'use strict';
-// Live checking in Google Docs: underlines likely mistakes as you write, like a spelling and
-// grammar checker. Docs draws text on a canvas, but with "annotated canvas" (requested by
-// docs-annotate.js) it also keeps an invisible SVG copy of each line: an aria-label with the
-// line's text, its font, and its position. This script reads those lines, asks the helper to
-// check changed paragraphs, and draws underlines in a layer over the page.
-(() => {
+// Live checking engine: underlines likely mistakes as you write, like a spelling and grammar checker.
+// It asks the helper to check changed paragraphs and draws underlines in a layer over the page.
+// Where the text lives is up to an adapter: live-docs.js (Google Docs) or live-web.js (text boxes on
+// any other site). An adapter is
+//   {read() -> [paragraph], apply(paragraph, issue, where) -> Promise<error string or ''>, start(onChange), zIndex}
+// and each paragraph is {text, boxes(start, end) -> [{left, right, top, bottom}], clip() -> visible box or null}.
+function DR_LIVE(adapter) {
   if (window.__docRephraseLive) return;
   window.__docRephraseLive = true;
 
@@ -15,101 +16,47 @@
   const LABELS = {spelling: 'Spelling', grammar: 'Grammar', punctuation: 'Punctuation', 'word choice': 'Word choice', clarity: 'Clarity'};
 
   let enabled = false, stopped = false;
-  let paragraphs = [];             // Visible paragraphs: {text, segs: [{rect, label, start}]}
+  let paragraphs = [];             // Paragraphs the adapter currently sees.
   let marks = [];                  // Drawn underlines with their screen boxes, for clicks.
   const results = new Map();       // Paragraph text -> issues array, or 'pending'.
   const ignored = new Set();       // Issues the user dismissed: text + original.
   let layer = null, cardHost = null, scanTimer = 0, checkTimer = 0, frame = 0, inFlight = false;
   let failures = 0, pausedUntil = 0;
 
-  const measure = document.createElement('canvas').getContext('2d');
   const issueKey = (text, issue) => text + '\u0000' + issue.original;
-
-  // --- Reading Docs' annotated lines -----------------------------------------------------------
-  function readParagraphs() {
-    const out = [];
-    for (const group of document.querySelectorAll('.kix-appview-editor svg g[role="paragraph"]')) {
-      // Group the runs by line; each line is one or more runs (Docs starts a new run at bold, links, etc.).
-      const lines = [];
-      for (const rect of group.querySelectorAll('rect[aria-label]')) {
-        const line = rect.getAttribute('transform') || '';
-        const run = {rect, label: rect.getAttribute('aria-label') || '', x: +rect.getAttribute('x') || 0, y: +rect.getAttribute('y') || 0, width: +rect.getAttribute('width') || 0};
-        if (lines.length && lines[lines.length - 1].line === line) lines[lines.length - 1].runs.push(run);
-        else lines.push({line, runs: [run]});
-      }
-      const segs = [];
-      let text = '';
-      for (const {runs} of lines) {
-        // A new line means Docs wrapped at a space, which the labels leave out.
-        if (segs.length) text += ' ';
-        measure.font = runs[0].rect.getAttribute('data-font-css') || '15px sans-serif';
-        const joined = DR_CORE.joinRuns(runs, measure.measureText(' ').width);
-        runs.forEach((run, i) => segs.push({rect: run.rect, label: run.label, start: text.length + joined.starts[i]}));
-        text += joined.text;
-      }
-      if (text.trim()) out.push({text, segs});
-    }
-    return out;
-  }
-
-  // Screen x of the boundary before character i of a line.
-  function xOf(seg, i) {
-    const box = seg.rect.getBoundingClientRect();
-    measure.font = seg.rect.getAttribute('data-font-css') || '15px sans-serif';
-    const full = measure.measureText(seg.label).width || 1;
-    return box.left + measure.measureText(seg.label.slice(0, i)).width / full * box.width;
-  }
-  // One box per line covered by characters [start, end) of a paragraph.
-  function boxesFor(p, start, end) {
-    const out = [];
-    for (const seg of p.segs) {
-      const a = Math.max(start, seg.start), b = Math.min(end, seg.start + seg.label.length);
-      if (a >= b) continue;
-      const box = seg.rect.getBoundingClientRect();
-      out.push({left: xOf(seg, a - seg.start), right: xOf(seg, b - seg.start), top: box.top, bottom: box.bottom});
-    }
-    return out;
-  }
-  // Screen point at a character boundary: the start of a selection, or (isEnd) its end.
-  function pointAt(p, index, isEnd) {
-    for (const seg of p.segs) {
-      const a = seg.start, b = seg.start + seg.label.length;
-      if (isEnd ? index > a && index <= b : index >= a && index < b) {
-        const box = seg.rect.getBoundingClientRect();
-        return {x: xOf(seg, index - a), y: box.top + box.height / 2};
-      }
-    }
-    return null;
-  }
 
   // --- Drawing ---------------------------------------------------------------------------------
   function requestRender() {
-    if (!frame) frame = requestAnimationFrame(render);
+    if (!frame && !stopped) frame = requestAnimationFrame(render);
   }
   function render() {
     frame = 0;
     if (!layer) {
       layer = document.createElement('div');
-      Object.assign(layer.style, {position: 'fixed', pointerEvents: 'none', overflow: 'hidden', zIndex: '5'});
-      document.body.appendChild(layer);
+      layer.dataset.docRephraseUi = '';
+      Object.assign(layer.style, {position: 'fixed', left: '0', top: '0', width: '0', height: '0', overflow: 'visible',
+        pointerEvents: 'none', zIndex: String(adapter.zIndex || 2147482000)});
+      document.documentElement.appendChild(layer);
     }
-    const editor = document.querySelector('.kix-appview-editor');
     marks = [];
-    if (!enabled || !editor) { layer.replaceChildren(); return; }
-    const area = editor.getBoundingClientRect();
-    Object.assign(layer.style, {left: area.left + 'px', top: area.top + 'px', width: area.width + 'px', height: area.height + 'px'});
+    if (!enabled) { layer.replaceChildren(); return; }
     const drawn = document.createDocumentFragment();
     for (const p of paragraphs) {
       const issues = results.get(p.text);
-      if (!Array.isArray(issues)) continue;
+      if (!Array.isArray(issues) || !issues.length) continue;
+      let area;
+      try { area = p.clip(); } catch (e) { area = null; }
+      if (!area) continue;
       for (const issue of issues) {
         if (ignored.has(issueKey(p.text, issue))) continue;
         const where = DR_CORE.locateIssue(p.text, issue);
         if (!where) continue;
-        for (const box of boxesFor(p, where.markStart, where.markEnd)) {
-          if (box.bottom < area.top || box.top > area.bottom) continue;
+        for (const raw of p.boxes(where.markStart, where.markEnd)) {
+          if (raw.bottom - 2 < area.top || raw.bottom - 2 > area.bottom) continue;
+          const box = {left: Math.max(raw.left, area.left), right: Math.min(raw.right, area.right), top: raw.top, bottom: raw.bottom};
+          if (box.right <= box.left) continue;
           const line = document.createElement('div');
-          Object.assign(line.style, {position: 'absolute', left: (box.left - area.left) + 'px', top: (box.bottom - area.top - 3) + 'px',
+          Object.assign(line.style, {position: 'absolute', left: box.left + 'px', top: (box.bottom - 3) + 'px',
             width: Math.max(4, box.right - box.left) + 'px', height: '2.5px', borderRadius: '2px',
             background: COLORS[issue.kind] || COLORS.grammar, opacity: '0.85'});
           drawn.appendChild(line);
@@ -124,12 +71,12 @@
   function scan() {
     scanTimer = 0;
     if (stopped) return;
-    paragraphs = enabled ? readParagraphs() : [];
+    try { paragraphs = enabled ? adapter.read() : []; } catch (e) { paragraphs = []; console.debug('Doc Rephrase read failed:', e); }
     requestRender();
     if (enabled) scheduleCheck();
   }
   function scheduleScan() {
-    if (!scanTimer) scanTimer = setTimeout(scan, 120);
+    if (!scanTimer && !stopped) scanTimer = setTimeout(scan, 120);
   }
   function scheduleCheck(delay = CHECK_DELAY) {
     clearTimeout(checkTimer);
@@ -183,11 +130,12 @@
     hideCard();
     const {issue} = mark;
     cardHost = document.createElement('div');
+    cardHost.dataset.docRephraseUi = '';
     Object.assign(cardHost.style, {position: 'fixed', zIndex: '2147483000', left: '0', top: '0'});
     const root = cardHost.attachShadow({mode: 'closed'});
     root.innerHTML = `<style>
       .card{width:320px;box-sizing:border-box;background:#fff;color:#202c29;border:1px solid #dce3dc;border-radius:12px;box-shadow:0 8px 28px rgba(20,40,30,.18);
-        padding:12px 14px;font:13px/1.45 system-ui,sans-serif}
+        padding:12px 14px;font:13px/1.45 system-ui,sans-serif;text-align:left}
       .kind{font-size:10px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--c)}
       .fix{display:block;width:100%;text-align:left;margin:8px 0 6px;padding:8px 10px;border-radius:8px;border:1px solid #cfe0d5;
         background:#eef6f0;font:15px/1.4 Georgia,serif;color:#14513e;cursor:pointer}
@@ -232,11 +180,11 @@
     root.querySelector('textarea').addEventListener('keydown', e => {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) reject(e.target.value);
     });
-    // Keep clicks and typing on the card away from Docs, which would otherwise move the cursor or take the keys.
-    for (const type of ['mousedown', 'mouseup', 'click', 'keydown', 'keypress', 'keyup', 'input', 'paste', 'copy', 'cut']) {
+    // Keep clicks and typing on the card away from the page, which would otherwise move the cursor or take the keys.
+    for (const type of ['mousedown', 'mouseup', 'click', 'keydown', 'keypress', 'keyup', 'input', 'paste', 'copy', 'cut', 'focusin', 'beforeinput']) {
       cardHost.addEventListener(type, e => { if (!(type === 'keydown' && e.key === 'Escape')) e.stopPropagation(); });
     }
-    document.body.appendChild(cardHost);
+    document.documentElement.appendChild(cardHost);
     placeCard(mark, root);
   }
   function placeCard(mark, root) {
@@ -252,55 +200,25 @@
       else if (note) toast('Thanks. Your note was saved.');
     }, () => { if (note) toast('Could not save your note.'); });
   }
-
-  // --- Accepting a suggestion: select the words like a click and shift-click, then paste --------
-  function fire(type, point, shift) {
-    const target = document.elementFromPoint(point.x, point.y);
-    if (!target) return false;
-    target.dispatchEvent(new MouseEvent(type, {bubbles: true, cancelable: true, view: window, clientX: point.x, clientY: point.y,
-      button: 0, buttons: type === 'mousedown' ? 1 : 0, detail: 1, shiftKey: !!shift}));
-    return true;
-  }
-  function selectionMatches(from, to) {
-    const boxes = [...document.querySelectorAll('.kix-canvas-tile-selection rect')]
-      .map(el => el.getBoundingClientRect()).filter(b => b.width > 0)
-      .sort((a, b) => a.top - b.top || a.left - b.left);
-    if (!boxes.length) return false;
-    const first = boxes[0], last = boxes[boxes.length - 1];
-    return Math.abs(first.left - from.x) < 4 && Math.abs(last.right - to.x) < 4 &&
-      from.y >= first.top - 2 && from.y <= first.bottom + 2 && to.y >= last.top - 2 && to.y <= last.bottom + 2;
-  }
-  function paste(text) {
-    const target = document.querySelector('iframe.docs-texteventtarget-iframe');
-    const editable = target && target.contentDocument && target.contentDocument.querySelector('[contenteditable="true"]');
-    if (!editable) return false;
-    const data = new DataTransfer();
-    data.setData('text/plain', text);
-    editable.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
-    return true;
-  }
   function toast(message) {
     const note = document.createElement('div');
+    note.dataset.docRephraseUi = '';
     note.textContent = message;
     Object.assign(note.style, {position: 'fixed', bottom: '24px', left: '50%', transform: 'translateX(-50%)', zIndex: '2147483000',
       background: '#202c29', color: '#fff', padding: '9px 14px', borderRadius: '8px', font: '13px system-ui, sans-serif'});
-    document.body.appendChild(note);
+    document.documentElement.appendChild(note);
     setTimeout(() => note.remove(), 4000);
   }
 
   async function applyIssue(mark) {
     hideCard();
     const {issue} = mark;
-    paragraphs = readParagraphs();
+    try { paragraphs = adapter.read(); } catch (e) { paragraphs = []; }
     const p = paragraphs.find(x => x.text === mark.p.text);
     const where = p && DR_CORE.locateIssue(p.text, issue);
-    const from = where && pointAt(p, where.start, false), to = where && pointAt(p, where.end, true);
-    if (!from || !to) { toast('That text changed. Wait a moment for the check to update.'); return; }
-    fire('mousedown', from); fire('mouseup', from);
-    fire('mousedown', to, true); fire('mouseup', to, true);
-    await new Promise(resolve => setTimeout(resolve, 60));
-    if (!selectionMatches(from, to)) { toast('Could not select that text. Click it and type the fix instead.'); return; }
-    if (!paste(issue.replacement)) { toast('Click into the document, then try again.'); return; }
+    if (!where) { toast('That text changed. Wait a moment for the check to update.'); return; }
+    const error = await adapter.apply(p, issue, where);
+    if (error) { toast(error); return; }
     // The paragraph's new text keeps the other suggestions, so it doesn't need checking again.
     const updated = p.text.slice(0, where.start) + issue.replacement + p.text.slice(where.end);
     const rest = (results.get(p.text) || []).filter(other => other !== issue && updated.includes(other.original));
@@ -311,16 +229,9 @@
   // --- Wiring ----------------------------------------------------------------------------------
   function stop() {
     stopped = true;
-    observer.disconnect();
+    if (adapter.stop) adapter.stop();
     hideCard();
     if (layer) layer.remove();
-  }
-  const observer = new MutationObserver(scheduleScan);
-  function watch() {
-    const editor = document.querySelector('.kix-appview-editor');
-    if (!editor) { setTimeout(watch, 1000); return; }
-    observer.observe(editor, {subtree: true, childList: true, attributes: true, attributeFilter: ['aria-label', 'transform']});
-    scheduleScan();
   }
   document.addEventListener('scroll', () => { hideCard(); requestRender(); }, true);
   addEventListener('resize', requestRender);
@@ -333,7 +244,7 @@
 
   chrome.storage.local.get('live').then(prefs => {
     enabled = prefs.live !== false;  // On unless turned off in the side panel.
-    watch();
+    adapter.start({scan: scheduleScan, render: requestRender});
   });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.live) return;
@@ -341,4 +252,4 @@
     if (!enabled) hideCard();
     scheduleScan();
   });
-})();
+}

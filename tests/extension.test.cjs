@@ -154,7 +154,7 @@ test('the shortcut opens the panel, captures the selection, and marks it to run 
   assert.equal(b.session['tab:7'].autoRun, false); // consumed once
 });
 
-test('live checking in a Google Doc asks the helper to check paragraphs; other pages cannot', async () => {
+test('live checking in a Google Doc or a web page asks the helper to check paragraphs; others cannot', async () => {
   const b = background({helperReply: {ok: true, issues: [{paragraph: 0, original: 'eror', replacement: 'error'}]}});
   const doc = {id: 'ext', tab: {id: 7}, url: 'https://docs.google.com/document/d/abc/edit'};
   const reply = await b.ask({kind: 'live-check', paragraphs: ['A spelling eror.']}, doc);
@@ -162,11 +162,13 @@ test('live checking in a Google Doc asks the helper to check paragraphs; other p
   assert.deepEqual(plain(b.sent.at(-1)).paragraphs, ['A spelling eror.']);
   assert.equal(b.sent.at(-1).type, 'check');
   const count = b.sent.length;
-  assert.equal(await b.ask({kind: 'live-check', paragraphs: ['x']}, {id: 'ext', tab: {id: 8}, url: 'https://evil.example/'}), undefined);
+  assert.equal((await b.ask({kind: 'live-check', paragraphs: ['A web box.']}, {id: 'ext', tab: {id: 8}, url: 'https://example.com/form'})).ok, true);
+  assert.equal(b.sent.length, count + 1);
+  assert.equal(await b.ask({kind: 'live-check', paragraphs: ['x']}, {id: 'ext', url: 'chrome-extension://ext/x.html'}), undefined);
   assert.equal(await b.ask({kind: 'live-check', paragraphs: ['x']}, {id: 'other', tab: {id: 7}, url: doc.url}), undefined);
-  assert.equal(b.sent.length, count);
+  assert.equal(b.sent.length, count + 1);
 });
-test('an ignored suggestion from a Google Doc is sent to the helper as feedback; other pages cannot', async () => {
+test('an ignored suggestion is sent to the helper as feedback; other extensions cannot', async () => {
   const b = background({helperReply: {ok: true}});
   const doc = {id: 'ext', tab: {id: 7}, url: 'https://docs.google.com/document/d/abc/edit'};
   const feedback = {paragraph: 'Their going.', original: 'Their', replacement: "They're", kind: 'grammar', message: 'Wrong word.', note: 'A name.'};
@@ -174,7 +176,7 @@ test('an ignored suggestion from a Google Doc is sent to the helper as feedback;
   assert.equal(reply.ok, true);
   assert.deepEqual({...plain(b.sent.at(-1)), id: undefined}, {type: 'feedback', ...feedback, id: undefined});
   const count = b.sent.length;
-  assert.equal(await b.ask({kind: 'live-feedback', feedback}, {id: 'ext', tab: {id: 8}, url: 'https://evil.example/'}), undefined);
+  assert.equal(await b.ask({kind: 'live-feedback', feedback}, {id: 'other', tab: {id: 8}, url: 'https://example.com/'}), undefined);
   assert.equal(b.sent.length, count);
 });
 test('locateIssue finds the replaced span and underlines only the words that change', () => {
@@ -250,7 +252,9 @@ test('manifest asks only for what the extension uses and keeps its fixed ID key'
   assert.equal(manifest.commands.rephrase.suggested_key.mac, 'Alt+Shift+R');
   assert.deepEqual(plain(manifest.content_scripts), [
     {matches: ['https://docs.google.com/document/*'], js: ['docs-annotate.js'], run_at: 'document_start', world: 'MAIN'},
-    {matches: ['https://docs.google.com/document/*'], js: ['core.js', 'live.js'], run_at: 'document_idle'}]);
+    {matches: ['https://docs.google.com/document/*'], js: ['core.js', 'live.js', 'live-docs.js'], run_at: 'document_idle'},
+    {matches: ['http://*/*', 'https://*/*'], exclude_matches: ['https://docs.google.com/document/*'], js: ['core.js', 'live.js', 'live-web.js'],
+      run_at: 'document_idle', all_frames: true}]);
   assert.equal(manifest.externally_connectable, undefined);
 });
 test('a helper that disconnects mid-request is reconnected and retried once', async () => {

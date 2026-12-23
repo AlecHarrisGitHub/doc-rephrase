@@ -204,9 +204,10 @@ async function handlePanel(message) {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || sender.id !== chrome.runtime.id) return false;
-  // Live checking (live.js) in a Google Doc asks the helper to check changed paragraphs.
-  const fromDoc = sender.tab && DOCS_URL.test(sender.url || '');
+  // Live checking (live.js) in a Google Doc or a text box on a web page asks the helper to check changed paragraphs.
+  const fromDoc = !!sender.tab && /^https?:\/\//.test(sender.url || '');
   if (message.kind === 'live-check' && fromDoc) {
+    reloadIfUpdated();  // Pick up an updated copy on disk without a trip to chrome://extensions.
     askHelper({type: 'check', paragraphs: message.paragraphs})
       .then(sendResponse, e => sendResponse({ok: false, error: String(e && e.message || e)}));
     return true;
