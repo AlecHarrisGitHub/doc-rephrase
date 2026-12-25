@@ -12,8 +12,10 @@ function DR_LIVE(adapter) {
   const CHECK_DELAY = 1500;      // Wait this long after typing stops before checking.
   const MIN_LENGTH = 15;         // Shorter paragraphs (headings, labels) are skipped.
   const MAX_BATCH = 20, MAX_BATCH_CHARS = 12000, MAX_PARAGRAPH = 4000, MAX_RESULTS = 500;
-  const COLORS = {spelling: '#d93a3a', grammar: '#d93a3a', punctuation: '#d93a3a', 'word choice': '#2f6fde', clarity: '#2f6fde'};
-  const LABELS = {spelling: 'Spelling', grammar: 'Grammar', punctuation: 'Punctuation', 'word choice': 'Word choice', clarity: 'Clarity'};
+  // Mistakes get a red underline; wording and writing improvements get a yellow highlight.
+  const COLORS = {spelling: '#d93a3a', grammar: '#d93a3a', punctuation: '#d93a3a', 'word choice': '#b7791f', clarity: '#b7791f'};
+  const LABELS = {spelling: 'Spelling', grammar: 'Grammar', punctuation: 'Punctuation', 'word choice': 'Wording', clarity: 'Clearer writing'};
+  const isWording = issue => issue.kind === 'word choice' || issue.kind === 'clarity';
 
   let enabled = false, stopped = false;
   let paragraphs = [];             // Paragraphs the adapter currently sees.
@@ -56,9 +58,15 @@ function DR_LIVE(adapter) {
           const box = {left: Math.max(raw.left, area.left), right: Math.min(raw.right, area.right), top: raw.top, bottom: raw.bottom};
           if (box.right <= box.left) continue;
           const line = document.createElement('div');
-          Object.assign(line.style, {position: 'absolute', left: box.left + 'px', top: (box.bottom - 3) + 'px',
-            width: Math.max(4, box.right - box.left) + 'px', height: '2.5px', borderRadius: '2px',
-            background: COLORS[issue.kind] || COLORS.grammar, opacity: '0.85'});
+          const width = Math.max(4, box.right - box.left) + 'px';
+          if (isWording(issue)) {
+            Object.assign(line.style, {position: 'absolute', left: box.left + 'px', top: box.top + 'px', width,
+              height: Math.max(4, box.bottom - box.top) + 'px', borderRadius: '3px', background: 'rgba(250, 204, 21, 0.32)',
+              boxShadow: 'inset 0 -2px 0 rgba(214, 158, 46, 0.9)', mixBlendMode: 'multiply'});
+          } else {
+            Object.assign(line.style, {position: 'absolute', left: box.left + 'px', top: (box.bottom - 3) + 'px', width,
+              height: '2.5px', borderRadius: '2px', background: COLORS[issue.kind] || COLORS.grammar, opacity: '0.85'});
+          }
           drawn.appendChild(line);
           marks.push(Object.assign({p, issue}, box));
         }
